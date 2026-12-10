@@ -53,7 +53,7 @@ docker build --target test .
         --from-file=domains.json | \
         kubeseal --format yaml > kubernetes-manifests/env/<my-new-env>/sealed-secret-domains.yaml
     ```
-    The `colfax` env reads it from Bitwarden Secrets Manager instead (secret `dyndns-domains`,
+    The `colfax` env reads it from Bitwarden Secrets Manager instead (secret `dns-config`,
     through the ExternalSecret in `kubernetes-manifests/env/colfax/external-secret-domains.yaml`).
     To add or drop a record there, edit that Bitwarden secret.
   - If you use ArgoCD, fork this app and the example Argo app in [examples/argocd-dyndns.yaml](examples/argocd-dyndns.yaml) will get you moving.
