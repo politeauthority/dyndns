@@ -3,7 +3,7 @@ kind: Kustomization
 namespace: dyndns
 resources:
   - ../../base
-  # domain-config comes from Bitwarden (secret dyndns-domains) through External Secrets.
+  # domain-config comes from Bitwarden (secret dns-config) through External Secrets.
   - external-secret-domains.yaml
 patches:
   # Stay on Docker Hub. harbor.alix.lol depends on the DNS this job maintains.
