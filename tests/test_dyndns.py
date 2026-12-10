@@ -352,6 +352,84 @@ def test_one_unreadable_domain_doesnt_block_the_others(monkeypatch):
     assert fake.writes == ["@"]
 
 
+def test_timed_out_read_is_retried(monkeypatch):
+    """One lost packet must not fail the run."""
+    fake = FakeDns(monkeypatch)
+    calls = []
+    lookup = fake.lookup
+
+    def flaky(name):
+        calls.append(name)
+        if len(calls) == 1:
+            raise dyndns.LookupTimeout("Timeout")
+        return lookup(name)
+    monkeypatch.setattr(dyndns, "authoritative_a", flaky)
+    assert dyndns.run([APEX]) == 0
+    assert len(calls) == 2
+
+
+def test_read_that_keeps_timing_out_fails_after_all_attempts(monkeypatch):
+    fake = FakeDns(monkeypatch)
+    calls = []
+
+    def down(name):
+        calls.append(name)
+        raise dyndns.LookupTimeout("Timeout")
+    monkeypatch.setattr(dyndns, "authoritative_a", down)
+    assert dyndns.run([APEX]) == 1
+    assert len(calls) == dyndns.READ_ATTEMPTS
+    assert fake.writes == []
+
+
+def test_refused_read_isnt_retried(monkeypatch):
+    FakeDns(monkeypatch)
+    calls = []
+
+    def refused(name):
+        calls.append(name)
+        raise dyndns.LookupFailed("REFUSED")
+    monkeypatch.setattr(dyndns, "authoritative_a", refused)
+    assert dyndns.run([APEX]) == 1
+    assert len(calls) == 1
+
+
+def test_retries_stop_when_the_read_budget_is_spent(monkeypatch):
+    """An outage across many records must still end inside the job deadline."""
+    FakeDns(monkeypatch)
+    calls = []
+    clock = [0.0]
+    monkeypatch.setattr(dyndns.time, "monotonic", lambda: clock[0])
+
+    def down(name):
+        calls.append(name)
+        clock[0] += dyndns.READ_BUDGET
+        raise dyndns.LookupTimeout("Timeout")
+    monkeypatch.setattr(dyndns, "authoritative_a", down)
+    assert dyndns.run([APEX, WILDCARD]) == 1
+    assert len(calls) == 2
+
+
+def test_nameserver_timeout_raises_lookup_timeout(monkeypatch):
+    monkeypatch.setattr(dyndns, "_resolve", lambda host: "192.0.2.1")
+
+    def silent(name, server, recursive):
+        raise dyndns.dns.exception.Timeout()
+    monkeypatch.setattr(dyndns, "_query_a", silent)
+    with pytest.raises(dyndns.LookupTimeout):
+        dyndns.authoritative_a("example.com")
+
+
+def test_nameserver_refusal_raises_plain_lookup_failed(monkeypatch):
+    monkeypatch.setattr(dyndns, "_resolve", lambda host: "192.0.2.1")
+
+    def refuse(name, server, recursive):
+        raise dyndns.LookupFailed("192.0.2.1 answered REFUSED")
+    monkeypatch.setattr(dyndns, "_query_a", refuse)
+    with pytest.raises(dyndns.LookupFailed) as caught:
+        dyndns.authoritative_a("example.com")
+    assert not isinstance(caught.value, dyndns.LookupTimeout)
+
+
 def test_public_problem_fails_the_run(monkeypatch):
     fake = FakeDns(monkeypatch)
     fake.verify_problems = ["delegation of example.com"]

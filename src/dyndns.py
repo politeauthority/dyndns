@@ -47,6 +47,12 @@ UPDATE_TIMEOUT = (3, 10)
 CONFIRM_ATTEMPTS = 6
 CONFIRM_INTERVAL = 10
 
+# A read that times out is tried again. Short WAN blips made 1-3% of runs fail on one lost packet.
+READ_ATTEMPTS = 3
+READ_RETRY_PAUSE = 2
+# Past this many seconds of reading, stop retrying, so an outage still ends inside the job deadline.
+READ_BUDGET = 90
+
 AUTHORITATIVE_NS = ("dns1.registrar-servers.com", "dns2.registrar-servers.com")
 DELEGATION_SUFFIX = ".registrar-servers.com"
 PUBLIC_RESOLVERS = ("1.1.1.1", "8.8.8.8")
@@ -60,6 +66,10 @@ class ConfigError(Exception):
 
 class LookupFailed(Exception):
     """No nameserver gave a usable answer."""
+
+
+class LookupTimeout(LookupFailed):
+    """No usable answer, and at least one nameserver didn't answer at all. Worth another try."""
 
 
 class UpdateFailed(Exception):
@@ -288,6 +298,7 @@ def _query_a(name: str, server_ip: str, recursive: bool) -> set:
 def authoritative_a(name: str) -> set:
     """Ask Namecheap's nameservers for a name, falling back to the second one."""
     last_error = None
+    no_answer = False
     for nameserver in AUTHORITATIVE_NS:
         try:
             return _query_a(name, _resolve(nameserver), recursive=False)
@@ -295,7 +306,21 @@ def authoritative_a(name: str) -> set:
             last_error = str(error)
         except (dns.exception.DNSException, OSError) as error:
             last_error = type(error).__name__
-    raise LookupFailed("no authoritative answer for %s (%s)" % (name, last_error))
+            no_answer = True
+    error_class = LookupTimeout if no_answer else LookupFailed
+    raise error_class("no authoritative answer for %s (%s)" % (name, last_error))
+
+
+def _read_record(record: Record, label: str, deadline: float) -> set:
+    """Read one record, trying again when a nameserver didn't answer. A refusal isn't retried."""
+    for attempt in range(1, READ_ATTEMPTS + 1):
+        try:
+            return authoritative_a(query_name(record, label))
+        except LookupTimeout as error:
+            if attempt == READ_ATTEMPTS or time.monotonic() + READ_RETRY_PAUSE >= deadline:
+                raise
+            log.warning("read record=%s attempt=%s failed, retrying: %s", record.name, attempt, error)
+            time.sleep(READ_RETRY_PAUSE)
 
 
 def parse_update_response(body: bytes) -> list:
@@ -428,9 +453,10 @@ def _read_served(records: list, label: str) -> tuple:
     """Look up each record. One unreadable domain must not hold up updates to the others."""
     served = {}
     unreadable = []
+    deadline = time.monotonic() + READ_BUDGET
     for record in records:
         try:
-            served[record] = authoritative_a(query_name(record, label))
+            served[record] = _read_record(record, label, deadline)
         except LookupFailed as error:
             log.error("can't read current DNS for record=%s, not writing it: %s",
                       record.name, error)
